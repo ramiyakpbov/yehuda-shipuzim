@@ -3484,7 +3484,7 @@ try{firebase.initializeApp({apiKey:"AIzaSyCItKDpq69SVN2SMMsjC37UglQSHw_nh0A",aut
 <div id="pdf-stage"></div>
 
 <script>
-const VERSION='28.1';
+const VERSION='28.2';
 /* תיקיית סרטוני המדריך. ריק = שורש האתר, ליד index.html.
    v23.2: רמי מעלה עדכונים ל-GitHub מהטלפון — שם התיקייה guide/ לא נשמרת והקבצים עולים
    לשורש (אומת בצילום המאגר). הנתיב guide/x.mp4 החזיר 404 ב-Netlify, והסרטונים לא התנגנו. */
@@ -3512,11 +3512,59 @@ function logoBlock(dark,scale){scale=scale||1;
  const src=dark?LOGO_APP:LOGO_PDF;
  return `<img src="${src}" alt="יהודה שיפוצים" style="width:${130*scale}px;height:auto;display:inline-block"/>`;}
 
+/* ═══════════════ חישוב הצעת מחיר — מקור אמת יחיד (v-next) ═══════════════
+   כל סכום בהצעה (מחשבון, PDF, לינק חי, חשבונית, כתב כמויות) עובר כאן.
+   כללים:
+   1. שורה = כמות × מחיר ליח׳, מעוגלת לאגורה. שורה נספרת רק אם נבחרה וכמותה > 0.
+   2. סכום ביניים = סכום השורות המעוגלות (+ תוספת חומרים) — כך הטבלה מסתכמת בדיוק.
+   3. הנחה % (0–100) מעוגלת לאגורה; מע"מ מחושב על הסכום אחרי הנחה ומעוגל לאגורה.
+   4. סה"כ = אחרי הנחה + מע"מ. מקדמה — בשקלים שלמים, כמו קודם.
+   5. עיגול "חצי כלפי מעלה" אמיתי: 126.49999999999999 (שגיאת נקודה צפה של 126.5) → 127. */
+const QM={
+ /** השיעור שחשבונית ירוקה מוסיפה לשורות עם vatType:0 — שיעור החשבון שם, לא של ההצעה. משתנה בחוק → מעדכנים כאן. */
+ INVOICE_VAT:18,
+ /** מספר בטוח: '' / null / NaN / Infinity → 0. מקבל גם "1,250". */
+ num(v){const n=typeof v==='string'?+v.replace(/,/g,'').trim():+v;return isFinite(n)?n:0;},
+ /** עיגול חצי-מעלה (הרחק מאפס) ל-d ספרות. מנקה רעש נקודה צפה לפני העיגול. */
+ round(v,d){d=d==null?2:d;let n=QM.num(v);n=Number(n.toPrecision(12));
+  const sg=n<0?-1:1;const sh=(x,k)=>{const p=String(x).split('e');return Number(p[0]+'e'+((+p[1]||0)+k));};
+  const r=sg*sh(Math.round(sh(Math.abs(n),d)),-d);return r===0?0:r;},
+ /** אחוז מוגבל לטווח 0–100 (הנחה, מקדמה). */
+ pct(v){return Math.min(100,Math.max(0,QM.num(v)));},
+ /** שיעור מע"מ תקין (0–100). ערך חסר/שבור → fb (ברירת מחדל 18) — לא 0 בשקט ולא NaN. */
+ vatPct(v,fb){const n=(v===''||v==null)?NaN:+v;return (isFinite(n)&&n>=0&&n<=100)?n:(fb==null?18:QM.vatPct(fb,18));},
+ /** סה"כ שורה, מעוגל לאגורה. */
+ line(qty,price){return QM.round(QM.num(qty)*QM.num(price));},
+ /** החישוב המלא. lines: [{qty,price}] — רק שורות שנכללות. */
+ totals(o){o=o||{};
+  const sub=QM.round((o.lines||[]).reduce((a,l)=>a+QM.line(l.qty,l.price),0)+QM.round(o.extra));
+  const dp=QM.pct(o.discountPct);const disc=QM.round(sub*dp/100);const net=QM.round(sub-disc);
+  const vp=o.vatOn?QM.vatPct(o.vatPct):0;const vat=QM.round(net*vp/100);
+  return {sub:sub,discPct:dp,disc:disc,net:net,vatPct:vp,vat:vat,grand:QM.round(net+vat)};},
+ /** מקדמה בשקלים שלמים. */
+ advance(grand,pct){return QM.round(QM.num(grand)*QM.pct(pct)/100,0);},
+ /** הסיכום של הצעה שנשלחה ללקוח (נתוני makeProposalLink: it/dis/vat/plan/psqm/tsqm).
+    משותף ללינק החי (liveView, initLiveUI) וללינק ההצעה (proposalView, initProposalUI) —
+    מחושב מהשורות שהלקוח רואה, ולא מ-d.sub/d.tot השמורים (בלינקים ישנים הם לפי הנוסחה הישנה). */
+ ofLink(d){d=d||{};const vat=QM.vatPct(d.vat,0);
+  return d.plan==1?QM.totals({lines:[{qty:d.tsqm,price:d.psqm}],vatOn:vat>0,vatPct:vat})
+   :QM.totals({lines:(d.it||[]).map(it=>({qty:QM.linkQty(it),price:it.p})),discountPct:d.dis,vatOn:vat>0,vatPct:vat});},
+ /** כמות של שורה בלינק — אותו כלל בטבלה ובסיכום. */
+ linkQty(it){const n=QM.num(it&&it.q);return n>0?n:1;},
+ /** סכום "חומר בתשלום": מעוגל לאגורה, לא שלילי. כלל אחד ל-matExtra, ל-PDF ולשני הלינקים. */
+ matPrice(v){return Math.max(0,QM.round(v));},
+ /** מע"מ אפקטיבי של הצעה שמורה (snap): כבוי → 0, חסר → fb. */
+ vatOf(d,fb){d=d||{};return d.vatOn===false?0:(d.vatOn===undefined&&fb&&fb.vatOn===false?0:QM.vatPct(d.vatPct,fb?fb.vatPct:18));},
+ /** תצוגה: שלם — בלי נקודה; עם אגורות — תמיד שתי ספרות. */
+ fmt(n){const v=QM.round(n);return (Number.isInteger(v)?v.toLocaleString('en-US')
+  :v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}))+'\u00a0₪';}
+};
+
 /* ═══════════════ לינק חי — צד לקוח ═══════════════ */
 function initLiveUI(id,d){
-  var vat=+d.vat||0, dis=+d.dis||0;
+  var vat=QM.vatPct(d.vat,0), dis=QM.pct(d.dis);
   var q=[], timer=null;
-  function nf(n){return Math.round(+n||0).toLocaleString('he-IL')+'\u00a0\u20aa';}
+  function nf(n){return QM.fmt(n);}   // אותו עיגול ואותה תצוגה כמו ב-PDF ובמחשבון
   function push(ev){
     q.push(ev);
     clearTimeout(timer);
@@ -3534,21 +3582,20 @@ function initLiveUI(id,d){
     }catch(e){}
   }
   function calc(){
-    var raw=0, off=[];
+    var lines=[], off=[];
     document.querySelectorAll('.lv-chk').forEach(function(ch){
-      var i=ch.dataset.lvi, u=+ch.dataset.lvu||0;
+      var i=ch.dataset.lvi, u=QM.num(ch.dataset.lvu);
       var qEl=document.getElementById('lv-q'+i);
-      var q=qEl?(+qEl.textContent||0):(+ch.dataset.lvq0||1);
-      var p=u*q;
+      var q=qEl?QM.num(qEl.textContent):(QM.num(ch.dataset.lvq0)||1);
       var pEl=document.getElementById('lv-p'+i);
-      if(pEl)pEl.textContent=nf(p);
-      if(ch.checked){raw+=p;}else{off.push(ch.dataset.lvn);}
+      if(pEl)pEl.textContent=nf(QM.line(q,u));
+      if(ch.checked){lines.push({qty:q,price:u});}else{off.push(ch.dataset.lvn);}
     });
-    var discAmt = dis>0 ? raw*dis/100 : 0;
-    var afterDisc = raw - discAmt;
-    var v = vat ? afterDisc*vat/100 : 0;
-    return {raw:raw, discAmt:discAmt, sub:afterDisc, vat:v, tot:afterDisc+v, off:off};
+    // אותו חישוב בדיוק כמו App.totals() — שורות מעוגלות, הנחה ומע"מ מעוגלים לאגורה
+    var T=QM.totals({lines:lines,discountPct:dis,vatOn:vat>0,vatPct:vat});
+    return {raw:T.sub, discAmt:T.disc, sub:T.net, vat:T.vat, tot:T.grand, off:off};
   }
+  var base=null;   // הסה"כ כפי שנפתח ללקוח — בסיס ל"חיסכון" (נקבע למטה, לפני כל שינוי של הלקוח)
   function refresh(){
     var r=calc();
     var e;
@@ -3556,11 +3603,11 @@ function initLiveUI(id,d){
     if(e=document.getElementById('lv-dis'))e.textContent='-\u00a0'+nf(r.discAmt);
     if(e=document.getElementById('lv-vat'))e.textContent=nf(r.vat);
     if(e=document.getElementById('lv-tot'))e.textContent=nf(r.tot);
-    if(e=document.getElementById('lv-adv'))e.textContent=nf(r.tot*(+d.adv||0)/100);
+    if(e=document.getElementById('lv-adv'))e.textContent=nf(QM.advance(r.tot,d.adv));
     var n=document.getElementById('lv-note');
     if(n){
       if(r.off.length){
-        var orig=(+d.tot||0), saved=orig-r.tot;
+        var saved=QM.round(base-r.tot);
         n.innerHTML='\u05d1\u05d5\u05d8\u05dc\u05d5 '+r.off.length+' \u05e1\u05e2\u05d9\u05e4\u05d9\u05dd \u00b7 \u05d7\u05d9\u05e1\u05db\u05d5\u05df '+nf(saved);
         n.style.display='block';
       }else{n.style.display='none';}
@@ -3568,6 +3615,7 @@ function initLiveUI(id,d){
     var t=document.getElementById('lv-tot');
     if(t){t.classList.remove('pulse');void t.offsetWidth;t.classList.add('pulse');}
   }
+  base=calc().tot;   // לפני כל שינוי של הלקוח
   document.querySelectorAll('.lv-chk').forEach(function(ch){
     ch.addEventListener('change',function(){
       var row=ch.closest('.lv-row');
@@ -3583,8 +3631,11 @@ function initLiveUI(id,d){
       var parts=btn.dataset.lvq.split('|'), i=parts[0], step=+parts[1];
       var el=document.getElementById('lv-q'+i);
       if(!el)return;
-      var cur=+el.textContent||1;
-      var nx=Math.max(1,cur+step);
+      var cur=QM.num(el.textContent)||1;
+      var c0=document.querySelector('.lv-chk[data-lvi="'+i+'"]');
+      var q0=(c0&&QM.num(c0.dataset.lvq0))||1;
+      // רצפה = הקטן מבין 1 והכמות המקורית. "פחות" מתחת לרצפה נעצר ברצפה (2.5 → 1.5 → 1), ו-0.5 נשאר 0.5 (קודם קפץ ל-1 — המחיר עלה)
+      var nx=Math.max(Math.min(1,q0),QM.round(cur+step,3));
       if(nx===cur)return;
       el.textContent=nx;
       var ch=document.querySelector('.lv-chk[data-lvi="'+i+'"]');
@@ -4698,10 +4749,8 @@ const Drive={token:null,
 
 // סכום שלם — בלי נקודה. סכום עם אגורות — תמיד שתי ספרות.
 // קודם 2,737.60 הוצג "2,737.6 ₪", וזה נראה כמו טעות בהצעת מחיר.
-const nis=n=>{const v=Math.round((+n||0)*100)/100;
-  return (Number.isInteger(v)?v.toLocaleString('en-US')
-    :v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}))+'\u00a0₪';};
-const nisR=n=>Math.round(+n||0).toLocaleString('en-US')+'\u00a0₪';
+const nis=QM.fmt;   // העיגול עצמו ב-QM.round — 1.005 → 1.01 (Math.round(n*100)/100 נתן 1.00)
+const nisR=n=>QM.round(n,0).toLocaleString('en-US')+'\u00a0₪';
 /**
  * אייקוני Lucide כ-SVG פנימי — בלי תלות ברשת, כי האפליקציה עובדת גם אופליין.
  * קו אחיד (1.75) וצבע מ-currentColor, כך שהאייקון יורש את צבע הטקסט.
@@ -5125,7 +5174,7 @@ const App={
     g.lines.forEach(l=>lines.push({cat:ct,name:String(l.name||''),qty:+l.qty||0,unit:l.unit||'',price:+l.price||0}));});}catch(e){}
   let grand=0;try{grand=this.grand();}catch(e){}
   return {name:String(cl.name||'').trim(),phone:String(cl.phone||''),project:String(cl.project||'').trim(),
-    lines:lines,grand:Math.round(grand),vatOn:!!s.vatOn,planMode:!!s.planMode,quoteNo:s.quoteNo||'',
+    lines:lines,grand:QM.round(grand),vatOn:!!s.vatOn,planMode:!!s.planMode,quoteNo:s.quoteNo||'',   // הסה"כ המדויק (באגורות) — לוח התשלומים נסגר עליו
     style:String(Store.get('myStyle','')||'').trim().slice(0,900)};
  },
  aiLinesText(c){const NL=String.fromCharCode(10);
@@ -5222,10 +5271,10 @@ const App={
       // התשלום האחרון משלים: גם האחוזים מסתכמים ב-100 בדיוק, וגם הסכומים בסה״כ ההצעה
       let pl=100;
       return ms.map((x,i)=>{const last=i===ms.length-1;const p=last?pl:Math.round(+x.pct*100/s);pl-=p;
-        const amt=last?left:Math.round(c.grand*p/100);left-=amt;return {name:x.name,when:x.when||'',pct:p,amt:amt};});},
-    view:function(r,c){return ul(this.calc(r,c).map(x=>li('wallet','<b>'+esc(x.name)+'</b> — '+x.pct+'% · '+nisR(x.amt)+(x.when?' <small>'+esc(x.when)+'</small>':''),'pr'))
-      .concat([li('check','מתוך '+nisR(c.grand)+' — הסכומים מחושבים מההצעה')]));},
-    txt:function(r,c){return 'לוח תשלומים:'+NL+this.calc(r,c).map(x=>'• '+x.name+' — '+x.pct+'% ('+nisR(x.amt)+')'+(x.when?' — '+x.when:'')).join(NL);},
+        const amt=last?QM.round(left):Math.round(c.grand*p/100);left=QM.round(left-amt);return {name:x.name,when:x.when||'',pct:p,amt:amt};});},
+    view:function(r,c){return ul(this.calc(r,c).map(x=>li('wallet','<b>'+esc(x.name)+'</b> — '+x.pct+'% · '+nis(x.amt)+(x.when?' <small>'+esc(x.when)+'</small>':''),'pr'))
+      .concat([li('check','מתוך '+nis(c.grand)+' — הסכומים מחושבים מההצעה')]));},
+    txt:function(r,c){return 'לוח תשלומים:'+NL+this.calc(r,c).map(x=>'• '+x.name+' — '+x.pct+'% ('+nis(x.amt)+')'+(x.when?' — '+x.when:'')).join(NL);},
     terms:function(r,c){return ['לוח תשלומים: '+this.calc(r,c).map(x=>x.pct+'% '+x.name+(x.when?' ('+x.when+')':'')).join(' · ')+'.'];}},
 
    terms:{g:'quote',ico:'file-text',t:'תנאים מותאמים',d:'סעיפי אחריות, החרגות ותנאים שמתאימים לעבודות שבהצעה — מסמנים ומוסיפים',
@@ -5266,11 +5315,11 @@ const App={
     save:(o,c)=>{const N=c.lines.length;const rm=Array.from(new Set((o.remove||[]).map(n=>+n).filter(n=>n>=1&&n<=N)));
       let s=0;rm.forEach(n=>{const x=c.lines[n-1];s+=x.qty*x.price;});
       (o.reduce||[]).forEach(r=>{const n=+(r&&r.line);const x=c.lines[n-1];if(!x||rm.indexOf(n)>=0)return;const q=+r.qty;if(q>=0&&q<x.qty)s+=(x.qty-q)*x.price;});
-      return Math.round(s);},
+      return QM.round(s);},   // לאגורה — כמו השורות בהצעה (קודם עוגל לשקל)
     view:function(r,c){const os=(r.options||[]).slice(0,5);
-      return ul(os.map(o=>{const sv=this.save(o,c);return li('trending-down','<b>'+esc(o.title)+'</b>'+(sv>0?' — חיסכון '+nisR(sv):'')+'<br><small>'+esc(o.how||'')+'</small>','pr');})
+      return ul(os.map(o=>{const sv=this.save(o,c);return li('trending-down','<b>'+esc(o.title)+'</b>'+(sv>0?' — חיסכון '+nis(sv):'')+'<br><small>'+esc(o.how||'')+'</small>','pr');})
         .concat([li('check','החיסכון לפני מע״מ והנחה, מחושב מהסעיפים שבהצעה')]));},
-    txt:function(r,c){return (r.options||[]).map(o=>{const sv=this.save(o,c);return '• '+o.title+(sv>0?' — חיסכון '+nisR(sv)+' לפני מע״מ':'')+(o.how?' ('+o.how+')':'');}).join(NL);}},
+    txt:function(r,c){return (r.options||[]).map(o=>{const sv=this.save(o,c);return '• '+o.title+(sv>0?' — חיסכון '+nis(sv)+' לפני מע״מ':'')+(o.how?' ('+o.how+')':'');}).join(NL);}},
 
    // ── מול הלקוח ──
    reply:{g:'client',ico:'message-circle',t:'ניתוח תגובת לקוח',d:'מדביקים מה הלקוח כתב — מקבלים מה הוא רוצה, תשובה מוכנה וצעד הבא',
@@ -5443,19 +5492,25 @@ const App={
   * @param {{oh?:number,pr?:number,vat?:number,sections:Array<{items:Array<{qty?:number|null,mat?:number|null,lab?:number|null,refPrice?:number}>}>}} p
   */
  boqCalc(p){
-  const oh=(+p.oh||0)/100,pr=(+p.pr||0)/100,vt=(p.vat==null?18:+p.vat)/100;
+  const oh=QM.num(p.oh),pr=QM.num(p.pr);
+  // מע"מ לפי ההגדרות הנוכחיות (פעיל/כבוי + שיעור). p.vat נקבע ביצירת הפרויקט, אין לו שדה עריכה, והוא לא עודכן כשהשיעור או המתג השתנו
+  const V=this.vatDefaults(),vp=V.vatOn?V.vatPct:0;
   let tot=0,cost=0,missCost=0,missQty=0,n=0;
   const secs=(p.sections||[]).map(s=>{let st=0;
     const items=(s.items||[]).map(it=>{n++;
-      const c=(+it.mat||0)+(+it.lab||0);
-      const price=Math.round(c*(1+oh)*(1+pr));
-      const q=(it.qty===null||it.qty===undefined||it.qty==='')?null:+it.qty;
+      const c=Math.max(0,QM.num(it.mat))+Math.max(0,QM.num(it.lab));
+      // באחוזים שלמים ואז עיגול חצי-מעלה אמיתי: 110×1.15 = 126.5 → 127 (קודם 126.49999… → 126)
+      const price=QM.round(c*(100+oh)*(100+pr)/10000,0);
+      const blank=(it.qty===null||it.qty===undefined||it.qty==='');
+      // כמות חסרה / 0 / שלילית = חסרה. "גלובלי" בלי כמות = פאושל אחד
+      const q=QM.num(it.qty)>0?QM.num(it.qty):((blank&&it.unit==='גלובלי')?1:null);
       if(q===null)missQty++;if(!c)missCost++;
-      const total=q===null?0:q*price;st+=total;tot+=total;cost+=(q||0)*c;
+      const total=q===null?0:QM.line(q,price);st+=total;tot+=total;cost+=(q||0)*c;
       const dev=(+it.refPrice>0&&price>0)?price/(+it.refPrice)-1:null;
       return {cost:c,price:price,total:total,dev:dev,q:q};});
     return {total:st,items:items};});
-  return {secs:secs,tot:tot,vat:tot*vt,grand:tot*(1+vt),cost:cost,profit:tot-cost,missCost:missCost,missQty:missQty,n:n};
+  tot=QM.round(tot);cost=QM.round(cost);const vat=QM.round(tot*vp/100);
+  return {secs:secs,tot:tot,vat:vat,grand:QM.round(tot+vat),cost:cost,profit:QM.round(tot-cost),missCost:missCost,missQty:missQty,n:n};
  },
  /* כתב כמויות — כמה פרויקטים: 'boqProjects' (רשימה) + 'boqActive' (הפתוח).
     עד v22.2 נשמר פרויקט אחד ('boqProject'), ו"כתב כמויות חדש" מחק את הקודם. */
@@ -5726,6 +5781,7 @@ const App={
     try{this._recordQuote();}catch(e){}
     this.resetCurrentQuote();
   }
+  Object.assign(this.state,this.vatDefaults());   // הצעה חדשה מכתב כמויות — מע"מ מההגדרות, גם כשלא היה צורך באיפוס
   // פרטי הלקוח מהמסמך → פרטי ההצעה. האדריכל ומספר המסמך — להערות הפנימיות.
   const c=p.client||{name:p.name||'',address:p.address||''};
   const NL=String.fromCharCode(10);
@@ -7121,7 +7177,7 @@ const App={
     ${open?`<div class="cart-body">${recent.map(x=>`<div class="cart-row">
         <button class="cart-x" data-cartdel="${x.cat.id}|${x.l.id}" title="הסר">✕</button>
         <div class="cart-nm">${esc(this.dispName(x.l))}<span>${x.l.qty} ${esc(x.l.unit||'')}</span></div>
-        <b>${nisR((+x.l.qty||0)*(+x.l.price||0))}</b>
+        <b>${nis(QM.line(x.l.qty,x.l.price))}</b>
       </div>`).join('')}
       ${lines.length>14?`<div class="cart-more">מוצגים 14 האחרונים מתוך ${lines.length}</div>`:''}
       <button class="cart-prev" data-modal="preview">👁 תצוגה מקדימה מלאה</button></div>`:''}
@@ -7364,6 +7420,10 @@ const App={
     if(/ניקיון|ניקוי|גמר|עיצוב|פורמייק|נישה/.test(t))return 'finish';
     return 'custom';};
   let added=0,toCustom=0,updated=0;const landed=[];
+  // סעיף שכבר עודכן או נוצר בהעברה הזו לא נדרס על ידי שורה נוספת באותו שם ("צבע תקרה" בשני חדרים): השורה השנייה
+  // מתאימה לסעיף אחר באותו שם שעוד לא נגעו בו, או נוצרת כסעיף חדש באותו שם. כל שורה נשארת שורה, השם לא משתנה,
+  // והעברה חוזרת של אותו מסמך מעדכנת את אותם שני סעיפים במקום ליצור שלישי
+  const seen=new Set();
   arr.forEach(x=>{
     const hit=x.ref?AI.resolveRef(x.ref):null;
     if(hit){x=Object.assign({},x,{name:hit.name,unit:hit.unit,price:(+x.price>0?+x.price:hit.price),cat:hit.cid});}
@@ -7374,20 +7434,23 @@ const App={
     // יחידה שאינה בתפריט גורמת ל-select ליפול לאופציה הראשונה ולשנות אותה בשקט
     const UMAP={'מ״ר':'מ"ר','מ״א':'מ"א','מ״ק':'מ"ק','מר':'מ"ר','מא':'מ"א','נק׳':'נקודה','נק':'נקודה','יחידה':'יח׳','יח':'יח׳','חודש':'חודשי','ימים':'יום','קומפלט':'גלובלי','פאושלי':'גלובלי'};
     if(x.unit){const u0=String(x.unit).trim();x=Object.assign({},x,{unit:(UNITS.indexOf(u0)>=0?u0:(UMAP[u0]||'גלובלי'))});}
-    let existing=null;
-    if(cid==='custom'){existing=this.state.custom.find(i=>i&&String(i.name).trim()===nm);}
+    let existing=null;const same=i=>i&&String(i.name).trim()===nm&&!seen.has(i);
+    if(cid==='custom'){existing=this.state.custom.find(same);}
     else{
-      existing=(this.state.subItems[cid]||[]).find(i=>i&&String(i.name).trim()===nm);
+      existing=(this.state.subItems[cid]||[]).find(same);
       if(!existing){const bc=this.state.catalog.find(c=>c.id===cid);
-        if(bc)existing=(bc.items||[]).find(i=>i&&String(i.name).trim()===nm);}
+        if(bc)existing=(bc.items||[]).find(same);}
     }
     // v26.0 — מחיר/יחידה מה-AI הם להצעה הזו בלבד: המחיר של יהודה נשמר ב-aiBase וחוזר באיפוס ההצעה
-    if(existing){this.aiPriceForQuote(existing,price,x.unit);existing.qty=x.qty||existing.qty||1;
+    if(existing){seen.add(existing);const u0=existing.unit;this.aiPriceForQuote(existing,price,x.unit);
+      // שינוי יחידה עובר בכלל האחד setUnit: "ריצוף — קומפלט 3,000" על סעיף של 25 מ"ר → כמות 1, לא 25 × 3,000
+      if(existing.unit!==u0){const u1=existing.unit;existing.unit=u0;this.setUnit(existing,u1);}
+      existing.qty=x.qty||existing.qty||1;
       existing.selected=true;updated++;
       landed.push({name:nm,cid:cid});return;}
     // v26.0 — סעיף חדש מה-AI (וגם מכתב כמויות) הוא של ההצעה הזו בלבד: לא perm, נעלם באיפוס ההצעה הבאה
     // ולא נכנס למחשבון לצמיתות. כדי לשמור סעיף לצמיתות — מוסיפים אותו ידנית במחשבון.
-    const item={id:uid(),name:nm,price:price,unit:x.unit||'גלובלי',selected:true,qty:x.qty||1,perm:false,ai:true};
+    const item={id:uid(),name:nm,price:price,unit:x.unit||'גלובלי',selected:true,qty:x.qty||1,perm:false,ai:true};seen.add(item);
     if(cid==='custom'){this.state.custom.push(item);toCustom++;}
     else{if(!this.state.subItems[cid])this.state.subItems[cid]=[];item.sub=true;this.state.subItems[cid].push(item);this.state.open[cid]=true;if(!x.temp)this.learnCat(nm,cid);}
     added++;landed.push({name:nm,cid:cid});});
@@ -7411,18 +7474,31 @@ const App={
   }
   Store._trimmed=false;this.render();
  },
- chosen(){const out=[];this.allCats().forEach(c=>{const lines=c.items.filter(i=>i.selected&&(+i.qty>0));if(lines.length)out.push({cat:c,lines});});return out;},
- catTotal(c){return c.items.reduce((s,i)=>s+(i.selected?(+i.qty||0)*(+i.price||0):0),0);},
- matExtra(){const s=this.state;let x=0;if(s.whiteOn&&!s.whiteInc)x+=+s.whitePrice||0;if(s.blackOn&&!s.blackInc)x+=+s.blackPrice||0;return x;},
- subtotal(){return this.allCats().reduce((s,c)=>s+this.catTotal(c),0)+this.matExtra();},
- discountAmt(){return this.subtotal()*(+this.state.discount||0)/100;},
- afterDiscount(){return this.subtotal()-this.discountAmt();},
- vat(){return this.state.vatOn?this.afterDiscount()*this.state.vatPct/100:0;},
+ /* ═══ סכומי ההצעה — כולם דרך QM (ראה הגדרתו ליד initLiveUI). שורה נספרת רק אם lineOn —
+    אותו תנאי בטבלה, ב-PDF, בלינק ובסכום. אל תחשב סכום בדרך אחרת — הוסף כאן. ═══ */
+ lineOn(i){return !!(i&&i.selected&&QM.num(i.qty)>0);},
+ /** שינוי יחידה. מעבר ל"גלובלי" = סכום פאושלי: הכמות חוזרת ל-1 (קודם 25 מ"ר × 3,000 גלובלי = 75,000). מחזיר true אם הכמות שונתה. */
+ /** מע"מ של הצעה חדשה ושל כתב הכמויות — תמיד מההגדרות (Store), לא מההצעה האחרונה שנפתחה (loadQuote כותב ל-state). */
+ vatDefaults(){return {vatOn:Store.get('vatOn',true)!==false,vatPct:QM.vatPct(Store.get('vatPct',18))};},
+ setUnit(it,u){const was=it.unit;it.unit=u;if(u==='גלובלי'&&was!=='גלובלי'&&QM.num(it.qty)!==1&&QM.num(it.qty)>0){it.qty=1;return true;}return false;},
+ chosen(){const out=[];this.allCats().forEach(c=>{const lines=c.items.filter(i=>this.lineOn(i));if(lines.length)out.push({cat:c,lines});});return out;},
+ catTotal(c){return QM.round(((c&&c.items)||[]).reduce((s,i)=>s+(this.lineOn(i)?QM.line(i.qty,i.price):0),0));},
+ /** תוספת חומרים: נגבית רק כשסומן במפורש "תוספת בתשלום" (whiteInc===false) — כמו בלינק. */
+ matExtra(){const s=this.state;let x=0;
+  if(s.whiteOn&&s.whiteInc===false)x+=QM.matPrice(s.whitePrice);
+  if(s.blackOn&&s.blackInc===false)x+=QM.matPrice(s.blackPrice);return QM.round(x);},
+ totals(){const s=this.state,lines=[];
+  this.allCats().forEach(c=>c.items.forEach(i=>{if(this.lineOn(i))lines.push({qty:i.qty,price:i.price});}));
+  return QM.totals({lines:lines,extra:this.matExtra(),discountPct:s.discount,vatOn:s.vatOn,vatPct:s.vatPct});},
+ subtotal(){return this.totals().sub;},
+ discountAmt(){return this.totals().disc;},
+ afterDiscount(){return this.totals().net;},
+ vat(){return this.totals().vat;},
  /* v24.4 — הצעת תכנון: הסכום הוא שטח × מחיר למ"ר (+ מע"מ), כמו ב-PDF (buildPDFHtml — בלי הנחה). עד v24.3
     הסיכום במסך, הסרגל התחתון והרישום במעקב הראו את סכום הסעיפים — 0 ₪ כשלסעיפים אין מחיר. */
- planTot(){const s=this.state;if(!s.planMode)return null;const a=+s.planTotalSqm||0,p=+s.planPerSqm||0;if(!(a>0&&p>0))return null;
-  const sub=a*p;const g=s.vatOn?Math.round(sub*(1+s.vatPct/100)):sub;return {sqm:a,psqm:p,sub:sub,vat:g-sub,grand:g};},
- grand(){const pt=this.planTot();if(pt)return pt.grand;return this.afterDiscount()+this.vat();},
+ planTot(){const s=this.state;if(!s.planMode)return null;const a=QM.num(s.planTotalSqm),p=QM.num(s.planPerSqm);if(!(a>0&&p>0))return null;
+  const T=QM.totals({lines:[{qty:a,price:p}],vatOn:s.vatOn,vatPct:s.vatPct});return {sqm:a,psqm:p,sub:T.sub,vat:T.vat,grand:T.grand};},
+ grand(){const pt=this.planTot();if(pt)return pt.grand;return this.totals().grand;},
  /** הסיכום בפרטי ההצעה — הצעת תכנון */
  planSumHtml(){const s=this.state;const pt=this.planTot();const row=(a,b,st)=>`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:6px${st||''}"><span>${a}</span><b style="color:var(--txt)">${b}</b></div>`;
   const box=x=>`<div class="field plan-sum" style="background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;">${x}</div>`;
@@ -7431,7 +7507,7 @@ const App={
   return box(`${row('שטח כולל',pt.sqm.toLocaleString('he-IL')+' מ"ר',';margin-top:0')}${row('מחיר למ"ר',nis(pt.psqm))}
      ${row('סכום ביניים',nis(pt.sub))}${s.vatOn?row('מע"מ ('+s.vatPct+'%)',nis(pt.vat)):''}
      <div style="display:flex;justify-content:space-between;font-size:16px;margin-top:8px;border-top:1px solid var(--line);padding-top:8px"><span style="font-weight:800">סה"כ לתשלום</span><b style="color:var(--red);font-size:19px">${nis(pt.grand)}</b></div>
-     ${(+s.advance>0)?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--blue);margin-top:6px"><span>מקדמה (${s.advance}%)</span><b>${nis(Math.round(pt.grand*(+s.advance)/100))}</b></div>`:''}
+     ${(+s.advance>0)?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--blue);margin-top:6px"><span>מקדמה (${s.advance}%)</span><b>${nis(QM.advance(pt.grand,s.advance))}</b></div>`:''}
      ${(+s.discount>0)?`<div style="font-size:11.5px;color:var(--muted);margin-top:6px">הנחה לא חלה בהצעת תכנון — המחיר למ"ר הוא המחיר.</div>`:''}`);},
  reminders(){return Store.get('clients',[]).filter(c=>{
    if(!c||c.approvedAt)return false;
@@ -8389,7 +8465,7 @@ const App={
      ${(+s.discount>0)?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--red);margin-top:6px"><span>הנחה (${s.discount}%)</span><b>- ${nis(this.discountAmt())}</b></div>`:''}
      ${s.vatOn?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:6px"><span>מע"מ (${s.vatPct}%)</span><b style="color:var(--txt)">${nis(this.vat())}</b></div>`:''}
      <div style="display:flex;justify-content:space-between;font-size:16px;margin-top:8px;border-top:1px solid var(--line);padding-top:8px"><span style="font-weight:800">סה"כ לתשלום</span><b style="color:var(--red);font-size:19px">${nis(this.grand())}</b></div>
-     ${(+s.advance>0)?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--blue);margin-top:6px"><span>מקדמה (${s.advance}%)</span><b>${nis(Math.round(this.grand()*(+s.advance)/100))}</b></div>`:''}</div>`}
+     ${(+s.advance>0)?`<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--blue);margin-top:6px"><span>מקדמה (${s.advance}%)</span><b>${nis(QM.advance(this.grand(),s.advance))}</b></div>`:''}</div>`}
    <div class="sec-title">שפת המסמך</div>
    <div class="chips" style="padding:0 0 4px">${[['he','עברית'],['ar','ערבית'],['en','English'],['ru','Русский']].map(l=>`<button class="chip ${s.lang===l[0]?'on':''}" data-lang="${l[0]}">${l[1]}</button>`).join('')}</div>
    ${(s.lang&&s.lang!=='he')?`<button class="btn-ghost" id="tr-run" style="margin:4px 0 8px;font-size:12.5px">🌐 תרגם סעיפים ב-AI</button>`:''}
@@ -8647,6 +8723,10 @@ const App={
    this.state.subItems=_si;Store.set('subItems',_si);
    this.state.open={};this.state.onlySel=false;this.state.search='';
    this.state.client={name:'',project:'',phone:'',address:'',source:'',notes:'',dueDate:''};
+   // חומרים שייכים להצעה (נשמרים ב-snap) — הצעה חדשה לא יורשת "חומר לבן בתשלום 2,000 ₪" מהקודמת
+   Object.assign(this.state,{whiteOn:false,whiteItems:[],whiteInc:true,whitePrice:0,blackOn:false,blackItems:[],blackInc:true,blackPrice:0});
+   // מע"מ חוזר להגדרות — loadQuote כתב ל-state את המע"מ של ההצעה שנפתחה (לקוח פטור / 17%), והוא דלף להצעה החדשה
+   Object.assign(this.state,this.vatDefaults());
    this.state.discount=0;this.state.advance=0;this.state.planMode=false;this.state.planPerSqm='';this.state.planTotalSqm='';this.state.planScan=null;
    Store.set('planMode',false);
    this.state.addonOf='';Store.set('addonOf','');   // v25.4 — הצעה חדשה אינה תוספת
@@ -9895,9 +9975,10 @@ const App={
   const s=this.state,cl=s.client||{};
   const today=new Date().toLocaleDateString('he-IL');
   const total=this.grand();
-  const adv=+s.advance||0;
-  const advSum=adv>0?Math.round(total*adv/100):0;
-  const nisf=function(n){return (Math.round(n)).toLocaleString('en-US')+'\u00a0\u20aa';};
+  const adv=QM.pct(s.advance);
+  const advSum=adv>0?QM.advance(total,adv):0;
+  // נספח החוזה מציג את סך התמורה בדיוק כמו ההצעה (קודם עוגל לשקל: 1,124.36 הופיע כ-1,124)
+  const nisf=QM.fmt;
   const days=Store.get('annexDays','')||'__';
   const warr=Store.get('annexWarranty','12');
   const cure=Store.get('annexCure','14');
@@ -10366,8 +10447,8 @@ const App={
   const v2bk=document.getElementById('v2q-back');if(v2bk)v2bk.onclick=()=>{this.state.modal='v2q';this.render();};
   on('[data-v2qtoggle]','change',e=>{const i=+e.currentTarget.dataset.v2qtoggle;if(this._v2qResult&&this._v2qResult[i]){this._v2qResult[i].ok=e.currentTarget.checked;this.render();}});
   const v2t=document.getElementById('v2q-text');if(v2t)v2t.oninput=e=>{this._v2qText=e.target.value;};
-  on('[data-sel]','click',e=>{const[c,i]=e.currentTarget.dataset.sel.split('|');const it=this.find(c,i);if(!it){this.toast('סעיף פגום — רענן את הדף');return;}it.selected=!it.selected;this.beep(it.selected?'on':'off');if(it.selected&&!it.qty)it.qty=(it.unit==='גלובלי'||it.unit==='יח׳')?1:'';this.saveActive(c);this.render();});
-  on('[data-suggest]','click',e=>{const[c,i]=e.currentTarget.dataset.suggest.split('|');const it=this.find(c,i);if(it){it.selected=true;if(!it.qty)it.qty=(it.unit==='גלובלי'||it.unit==='יח׳')?1:'';this.saveActive(c);this.toast('נוסף: '+it.name+' — עדכן מחיר/כמות');this.gotoItem(c,i);}});
+  on('[data-sel]','click',e=>{const[c,i]=e.currentTarget.dataset.sel.split('|');const it=this.find(c,i);if(!it){this.toast('סעיף פגום — רענן את הדף');return;}it.selected=!it.selected;this.beep(it.selected?'on':'off');if(it.selected&&!(QM.num(it.qty)>0))it.qty=(it.unit==='גלובלי'||it.unit==='יח׳')?1:'';this.saveActive(c);this.render();});
+  on('[data-suggest]','click',e=>{const[c,i]=e.currentTarget.dataset.suggest.split('|');const it=this.find(c,i);if(it){it.selected=true;if(!(QM.num(it.qty)>0))it.qty=(it.unit==='גלובלי'||it.unit==='יח׳')?1:'';this.saveActive(c);this.toast('נוסף: '+it.name+' — עדכן מחיר/כמות');this.gotoItem(c,i);}});
   on('[data-suggest-ai]','click',()=>this.aiSuggest());
   const srt=document.getElementById('sync-retry');if(srt)srt.onclick=async()=>{this.toast('מנסה לסנכרן שוב…');this.haptic(15);await Sync.init(()=>this.render());await Sync.push(true);this.toast(Sync.status==='on'?'סונכרן ✓':'עדיין אין חיבור');this.render();};
   const cos=document.getElementById('chip-onlysel');
@@ -10388,12 +10469,12 @@ const App={
     this.setField(c,i,'price',v);this.haptic(12);   // כמו עריכה ידנית: מסומן כמאומת
     this.toast('הוחל המחיר הרגיל שלך: '+nisR(v));this.render();
   });
-  on('[data-fld]','input',e=>{const[c,i]=e.currentTarget.dataset.k.split('|');const it=this.find(c,i);if(!it)return;const f=e.currentTarget.dataset.fld;it[f]=e.currentTarget.value;
+  on('[data-fld]','input',e=>{const[c,i]=e.currentTarget.dataset.k.split('|');const it=this.find(c,i);if(!it)return;const f=e.currentTarget.dataset.fld;if(f==='unit')return;/* select יורה input לפני change — יחידה מטופלת רק ב-change, דרך setUnit */it[f]=e.currentTarget.value;
     if(f==='qty'){it.selected=(+it.qty>0);}else if(f==='price'&&(+it.qty>0)&&!it.selected){it.selected=true;}this.saveActive(c);
     const row=e.currentTarget.closest('.item');const t=(+it.qty||0)*(+it.price||0);const v=row.querySelector('.item-total .val');if(v)v.textContent=nis(t);
     const chk=row.querySelector('.chk');if(chk){chk.classList.toggle('on',!!it.selected);chk.textContent=it.selected?'✓':'';}
     const cs=e.currentTarget.closest('.cat').querySelector('.cat-sum');const cObj=this.allCats().find(x=>x.id===c);if(cs)cs.textContent=nis(this.catTotal(cObj));this.updateBottom();});
-  on('[data-fld]','change',e=>{if(e.currentTarget.dataset.fld==='unit'){const[c,i]=e.currentTarget.dataset.k.split('|');this.find(c,i).unit=e.currentTarget.value;this.saveActive(c);}});
+  on('[data-fld]','change',e=>{if(e.currentTarget.dataset.fld==='unit'){const[c,i]=e.currentTarget.dataset.k.split('|');const it=this.find(c,i);if(!it)return;const lump=this.setUnit(it,e.currentTarget.value);this.saveActive(c);if(lump)this.render();}});
   on('[data-modal]','click',e=>{
     const m=e.currentTarget.dataset.modal;
     // עוזר ה-AI נעול. השער חייב לשבת כאן ולא במאזין נפרד:
@@ -10426,7 +10507,8 @@ const App={
   });
 
   const vt=document.getElementById('vat-toggle');if(vt)vt.onclick=()=>{this.state.vatOn=!this.state.vatOn;Store.set('vatOn',this.state.vatOn);this.render();};
-  const vp=document.getElementById('vat-pct');if(vp)vp.oninput=e=>{this.state.vatPct=+e.target.value||0;Store.set('vatPct',this.state.vatPct);};
+  const vp=document.getElementById('vat-pct');if(vp)vp.oninput=e=>{const v=String(e.target.value).trim();if(v===''||!(+v>=0&&+v<=100))return;   // שדה ריק באמצע הקלדה ≠ מע"מ 0
+    this.state.vatPct=+v;Store.set('vatPct',this.state.vatPct);};
   const gaV=id=>{const el=document.getElementById(id);return el?el.value:'';};
   const gsa=document.getElementById('ga-save');if(gsa)gsa.onclick=()=>{gaSaveFields();this.toast('נשמר ✓');};
   const ia=document.getElementById('install-app');if(ia)ia.onclick=()=>doInstall();
@@ -10617,7 +10699,7 @@ const App={
     const el=e.currentTarget;const f=el.dataset.pe;const[c,i]=(el.dataset.k||'').split('|');
     const it=this.find(c,i);if(!it)return;
     if(f==='name'){const v=String(el.value||'').trim();if(!v){this.toast('תיאור לא יכול להיות ריק');this.render();return;}it.name=v;}
-    else if(f==='unit')it.unit=el.value;
+    else if(f==='unit')this.setUnit(it,el.value);
     else{const v=+el.value||0;if(f==='qty'&&v<=0){this.toast('כמות חייבת להיות גדולה מאפס');this.render();return;}it[f]=v;}
     this.saveActive(c);this.render();
   });
@@ -11697,7 +11779,7 @@ const App={
  find(cid,iid){if(cid==='custom')return this.state.custom.find(i=>i.id===iid);const cat=this.state.catalog.find(c=>c.id===cid);let it=cat&&cat.items.find(i=>i.id===iid);if(!it&&this.state.subItems[cid])it=this.state.subItems[cid].find(i=>i.id===iid);return it;},
  saveActive(cid){if(cid==='custom')Store.set('customItems',this.state.custom);else{this.save();Store.set('subItems',this.state.subItems);}},
 
- captureQuote(){const g=id=>{const el=document.getElementById(id);return el?el.value:undefined;};const map={c_name:'name',c_project:'project',c_address:'address',c_phone:'phone',c_source:'source',c_notes:'notes'};for(const k in map){const v=g(k);if(v!==undefined)this.state.client[map[k]]=v;}const qadv=g('q_adv');if(qadv!==undefined)this.state.advance=+qadv||0;const qn=g('q_no');if(qn!==undefined)this.state.quoteNo=qn;const qv=g('q_valid');if(qv!==undefined)this.state.valid=qv;const qd=g('q_disc');if(qd!==undefined)this.state.discount=+qd||0;const qt=g('q_terms');if(qt!==undefined){this.state.terms=qt;Store.set('terms',qt);}const cdue=g('c_due');if(cdue!==undefined)this.state.client.dueDate=cdue;const qps=g('q_persqm');if(qps!==undefined){this.state.planPerSqm=+qps||0;Store.set('planPerSqm',this.state.planPerSqm);}const qts=g('q_totsqm');if(qts!==undefined){this.state.planTotalSqm=+qts||0;Store.set('planTotalSqm',this.state.planTotalSqm);}},
+ captureQuote(){const g=id=>{const el=document.getElementById(id);return el?el.value:undefined;};const map={c_name:'name',c_project:'project',c_address:'address',c_phone:'phone',c_source:'source',c_notes:'notes'};for(const k in map){const v=g(k);if(v!==undefined)this.state.client[map[k]]=v;}const qadv=g('q_adv');if(qadv!==undefined)this.state.advance=QM.pct(qadv);const qn=g('q_no');if(qn!==undefined)this.state.quoteNo=qn;const qv=g('q_valid');if(qv!==undefined)this.state.valid=qv;const qd=g('q_disc');if(qd!==undefined)this.state.discount=QM.pct(qd);const qt=g('q_terms');if(qt!==undefined){this.state.terms=qt;Store.set('terms',qt);}const cdue=g('c_due');if(cdue!==undefined)this.state.client.dueDate=cdue;const qps=g('q_persqm');if(qps!==undefined){this.state.planPerSqm=+qps||0;Store.set('planPerSqm',this.state.planPerSqm);}const qts=g('q_totsqm');if(qts!==undefined){this.state.planTotalSqm=+qts||0;Store.set('planTotalSqm',this.state.planTotalSqm);}},
  /* ===== איחוד #1 — לקוח =====
     שלוש נקודות בקוד יצרו לקוחות, כל אחת עם כלל זיהוי אחר: אחת לפי שם
     מדויק, אחת לפי טלפון, אחת לפי שם מרשימת הלינקים. לכן אותו לקוח
@@ -11958,11 +12040,24 @@ const App={
   const a=g('inv-amt');if(a!==undefined)this._invAmt=+a||0;const pm=g('inv-pay');if(pm!==undefined)this._invPay=+pm;
   const em=g('inv-email');if(em!==undefined)this._invEmail=em;const it=document.getElementById('inv-items');if(it)this._invItems=it.checked;},
  invQuote(){return (Store.get('quotes',[])||[]).find(x=>x&&x.id===this._invQ)||null;},
+ /** חשבונית ירוקה מחשבת מע"מ לפי שיעור החשבון (QM.INVOICE_VAT) — vatType:0 מוסיף אותו, vatType:1 מוציא אותו מהסכום,
+     והשרת (invoice.mjs 77) לא יודע לשלוח שורה פטורה או שיעור אחר. לכן מסמך מס מההצעה מופק רק כששיעור ההצעה
+     (0 כשהמע"מ כבוי) שווה לשיעור החשבון. אחרת המע"מ והסכום לפני מע"מ במסמך היו שגויים (17% → 9,915.25 + 1,784.75). */
+ invVatOk(q){const d=(q&&q.snap)||{};return QM.vatOf(d,this.vatDefaults())===QM.INVOICE_VAT;},
  /** שורות מפורטות מההצעה — רק אם הסכום שלהן (אחרי הנחה ומע"מ) שווה לסה"כ ההצעה */
  invItemized(q){try{const d=q.snap||{};const ls=(d.lines||[]).filter(l=>+l.price>0&&+l.qty>0);if(!ls.length||d.planMode)return null;
-  const sub=ls.reduce((a,l)=>a+(+l.qty)*(+l.price),0);const disc=+d.discount||0;const vat=d.vatOn?(+d.vatPct||0):0;
-  const tot=sub*(1-disc/100)*(1+vat/100);if(Math.abs(tot-(+q.grand||0))>1)return null;
-  return {lines:ls.map(l=>({description:this.trName?this.trName(l):l.name,quantity:+l.qty,price:+l.price,vatType:d.vatOn?0:1})),disc:disc};}catch(e){return null;}},
+  // השרת (invoice.mjs, num) מעגל כמות, מחיר ואחוז הנחה ל-2 ספרות. לכן שולחים רק ערכים שהעיגול הזה לא משנה:
+  // שורה עם יותר מ-2 ספרות (0.333 מ"ר, מחיר 569.555) נשלחת כ"1 × סה"כ השורה" (QM.line), והכמות נכתבת בתיאור.
+  const disc=QM.pct(d.discount);if(QM.round(disc)!==disc)return null;   // הנחה 12.345% — השרת היה משנה אותה; חשבונית בסכום אחד
+  if(!this.invVatOk(q))return null;   // מע"מ ההצעה ≠ מע"מ החשבונית — invIssue חוסם, וגם כאן לא מפרטים
+  const two=v=>QM.round(v)===QM.num(v);
+  const lines=ls.map(l=>{const qy=QM.num(l.qty),pr=QM.num(l.price),nm=this.trName?this.trName(l):l.name,vt=0;   // invVatOk הבטיח: שיעור ההצעה = שיעור החשבון → "מע״מ יתווסף"
+    return (two(qy)&&two(pr))?{description:nm,quantity:qy,price:pr,vatType:vt}
+      :{description:nm+' ('+qy+' '+(l.unit||'')+')',quantity:1,price:QM.line(qy,pr),vatType:vt};});
+  // הבדיקה מחושבת על השורות כפי שיישלחו. סובלנות אגורה (קודם 1 ₪): אם לא שווה — חשבונית בסכום אחד, שתמיד שווה להצעה
+  const tot=QM.totals({lines:lines.map(o=>({qty:o.quantity,price:o.price})),discountPct:disc,vatOn:d.vatOn,vatPct:d.vatPct}).grand;
+  if(Math.abs(tot-(+q.grand||0))>=0.01)return null;
+  return {lines:lines,disc:disc};}catch(e){return null;}},
  invoiceModal(){
   const q=this.invQuote();
   if(!q)return `<h2>חשבונית <button class="x" data-close>✕</button></h2><div class="empty">ההצעה לא נמצאה</div>`;
@@ -11975,7 +12070,7 @@ const App={
   const paid=this.invPaid(q),grand=+q.grand||0;const adv=+((q.snap||{}).advance)||0;
   const amt=this._invAmt>0?this._invAmt:Math.max(0,grand-paid)||grand;
   const chips=[[grand,'מלא '+nisR(grand)]];
-  if(adv>0)chips.push([Math.round(grand*adv/100),'מקדמה '+adv+'% · '+nisR(Math.round(grand*adv/100))]);
+  if(adv>0)chips.push([QM.advance(grand,adv),'מקדמה '+adv+'% · '+nisR(QM.advance(grand,adv))]);
   if(paid>0&&grand-paid>0)chips.push([grand-paid,'יתרה '+nisR(grand-paid)]);
   const needPay=type===320||type===400;const item=this.invItemized(q);const canItems=!!item&&(type===305||type===300)&&Math.abs(amt-grand)<1;
   const hasTok=!!Store.get('invToken','');
@@ -11998,6 +12093,7 @@ const App={
   if(this._invBusy)return;
   this.invKeep();
   const q=this.invQuote();if(!q)return;
+  if(!this.invVatOk(q)){this.toast('מע״מ ההצעה ('+QM.vatOf(q.snap,this.vatDefaults())+'%) שונה מהמע״מ בחשבונית ירוקה ('+QM.INVOICE_VAT+'%) — המסמך היה יוצא עם מע״מ שגוי. הפק אותו ידנית בחשבונית ירוקה');return;}
   const type=this.INV_TYPES[this._invType]?this._invType:320;
   const grand=+q.grand||0;const amt=Math.round((+this._invAmt>0?+this._invAmt:Math.max(0,grand-this.invPaid(q))||grand)*100)/100;
   if(!(amt>0)){this.toast('הסכום חייב להיות גדול מ-0');return;}
@@ -12188,8 +12284,8 @@ const App={
   // materials as a real table category (not a footnote)
   if(s.whiteOn||s.blackOn){
     const mrows=[];
-    if(s.whiteOn)mrows.push({name:L.white+': '+(s.whiteItems.length?s.whiteItems.join(', '):L.incl),price:(s.whiteInc?0:(+s.whitePrice||0))});
-    if(s.blackOn)mrows.push({name:L.black+': '+(s.blackItems.length?s.blackItems.join(', '):L.incl),price:(s.blackInc?0:(+s.blackPrice||0))});
+    if(s.whiteOn)mrows.push({name:L.white+': '+(s.whiteItems.length?s.whiteItems.join(', '):L.incl),price:(s.whiteInc===false?QM.matPrice(s.whitePrice):0)});
+    if(s.blackOn)mrows.push({name:L.black+': '+(s.blackItems.length?s.blackItems.join(', '):L.incl),price:(s.blackInc===false?QM.matPrice(s.blackPrice):0)});
     const msum=mrows.reduce((a,r)=>a+r.price,0);
     rows+=`<tr class="cat-band"><td colspan="${cspan}">${plan?'חומרים':`<div style="display:flex;justify-content:space-between"><span>חומרים</span><span style="color:var(--red);font-weight:900">${nis(msum)}</span></div>`}</td></tr>`;
     mrows.forEach((r,idx)=>{rows+=plan?`<tr class="line matline ${idx%2?'alt':''}"><td>${idx+1}</td><td class="desc">${esc(r.name)}</td><td>1</td><td>גלובלי</td></tr>`:`<tr class="line matline ${idx%2?'alt':''}"><td>${idx+1}</td><td class="desc">${esc(r.name)}</td><td>1</td><td>גלובלי</td><td>${nis(r.price)}</td><td>${nis(r.price)}</td></tr>`;});
@@ -12215,13 +12311,13 @@ const App={
    ${plan?`<div class="p-summary"><div class="p-sumbox" style="width:100%;max-width:100%">
      ${(+s.planTotalSqm>0)?`<div class="p-sumrow"><span>שטח כולל</span><span class="v">${(+s.planTotalSqm).toLocaleString('he-IL')} מ"ר</span></div>`:''}
      <div class="p-sumrow"><span>מחיר למ"ר</span><span class="v">${(+s.planPerSqm||0).toLocaleString('he-IL')} ₪</span></div>
-     ${(+s.planTotalSqm>0&&+s.planPerSqm>0)?`<div class="p-sumtotal"><span>סה"כ ${s.vatOn?'לפני מע"מ':''}</span><span class="v">${((+s.planPerSqm)*(+s.planTotalSqm)).toLocaleString('he-IL')} ₪</span></div>${s.vatOn?`<div class="p-sumrow"><span>מע"מ (${s.vatPct}%)</span><span class="v">${Math.round((+s.planPerSqm)*(+s.planTotalSqm)*s.vatPct/100).toLocaleString('he-IL')} ₪</span></div><div class="p-sumtotal"><span>סה"כ כולל מע"מ</span><span class="v">${Math.round((+s.planPerSqm)*(+s.planTotalSqm)*(1+s.vatPct/100)).toLocaleString('he-IL')} ₪</span></div>`:''}`:`<div class="p-sumtotal"><span>לפי כתב כמויות ותוכניות</span><span class="v">${(+s.planPerSqm||0).toLocaleString('he-IL')} ₪ ${s.vatOn?'+ מע"מ ':''}למ"ר</span></div>`}
+     ${(+s.planTotalSqm>0&&+s.planPerSqm>0)?`<div class="p-sumtotal"><span>סה"כ ${s.vatOn?'לפני מע"מ':''}</span><span class="v">${nis(this.planTot().sub)}</span></div>${s.vatOn?`<div class="p-sumrow"><span>מע"מ (${s.vatPct}%)</span><span class="v">${nis(this.planTot().vat)}</span></div><div class="p-sumtotal"><span>סה"כ כולל מע"מ</span><span class="v">${nis(this.planTot().grand)}</span></div>`:''}`:`<div class="p-sumtotal"><span>לפי כתב כמויות ותוכניות</span><span class="v">${(+s.planPerSqm||0).toLocaleString('he-IL')} ₪ ${s.vatOn?'+ מע"מ ':''}למ"ר</span></div>`}
      </div></div>`:`<div class="p-summary"><div class="p-sumbox">
      <div class="p-sumrow"><span>${L.subtotal}</span><span class="v">${nis(this.subtotal())}</span></div>
      ${(+s.discount>0)?`<div class="p-sumrow disc"><span>${L.discount} (${s.discount}%)</span><span class="v">- ${nis(this.discountAmt())}</span></div>`:''}
      ${s.vatOn?`<div class="p-sumrow"><span>${L.vat} (${s.vatPct}%)</span><span class="v">${nis(this.vat())}</span></div>`:''}
      <div class="p-sumtotal"><span>${L.grand}</span><span class="v">${nis(this.grand())}</span></div>
-     ${(+s.advance>0)?`<div class="p-sumrow"><span>\u05de\u05e7\u05d3\u05de\u05d4 (${s.advance}%)</span><span class="v">${nis(Math.round(this.grand()*(+s.advance)/100))}</span></div>`:''}</div></div>`}
+     ${(+s.advance>0)?`<div class="p-sumrow"><span>\u05de\u05e7\u05d3\u05de\u05d4 (${s.advance}%)</span><span class="v">${nis(QM.advance(this.grand(),s.advance))}</span></div>`:''}</div></div>`}
    ${extra?`<div class="p-extra">${extra}</div>`:''}
    <div class="p-sign"><div class="s"><div class="sh">${L.signc}</div><div class="sigimg">${(()=>{const o=Store.get('ownerSig','');return o?`<img src="${o}" alt=""/>`:'';})()}</div><div class="sl">יהודה יעקובוב</div></div>
      <div class="s"><div class="sh">${L.signk}</div><div class="sigimg">${s.clientSig?`<img src="${s.clientSig}"/>`:''}</div><div class="sl">${esc(c.name)||'—'}</div></div></div>
@@ -12252,7 +12348,7 @@ const App={
   this.render();
  },
  liveView(d,id){
-  const nf=n=>Math.round(+n||0).toLocaleString('he-IL')+'\u00a0\u20aa';
+  const nf=QM.fmt;
   const items=d.it||[];
   const groups=[];
   items.forEach((it,i)=>{
@@ -12264,8 +12360,9 @@ const App={
   groups.forEach(g=>{
     body+='<div class="lv-cat">'+esc(g.title||'\u05e1\u05e2\u05d9\u05e4\u05d9\u05dd')+'</div>';
     g.rows.forEach(r=>{
-      const q0=+r.it.q||1, unit=+r.it.p||0, tot=q0*unit;
-      const canQty=(unit>0);
+      const q0=QM.linkQty(r.it), unit=QM.num(r.it.p), tot=QM.line(q0,unit);
+      // "גלובלי" = סכום פאושלי: ללקוח אין מונה כמות (קודם "+" הכפיל את הסעיף ואת שורת החומרים)
+      const canQty=(unit>0&&String(r.it.u||'').trim()!=='גלובלי');
       body+='<div class="lv-row" data-lvrow="'+r.i+'">'+
         '<label class="lv-tap">'+
           '<input type="checkbox" class="lv-chk" data-lvi="'+r.i+'" data-lvu="'+unit+'" data-lvq0="'+q0+'" data-lvn="'+esc(r.it.n||'')+'" checked/>'+
@@ -12287,8 +12384,10 @@ const App={
         '</div></div>';
     });
   });
-  const vat=+d.vat||0, dis=+d.dis||0, adv=+d.adv||0;
+  const vat=QM.vatPct(d.vat,0), dis=QM.pct(d.dis), adv=QM.pct(d.adv);
   const plan = (d.plan==1);
+  // הסיכום מחושב מהשורות שהלקוח רואה — אותה נוסחה כמו calc() ב-initLiveUI, ב-proposalView וב-App.totals()
+  const T=QM.ofLink(d);
   // \u05d1\u05de\u05e6\u05d1 \u05ea\u05db\u05e0\u05d5\u05df \u2014 \u05dc\u05dc\u05d0 \u05de\u05d7\u05d9\u05e8\u05d9\u05dd \u05dc\u05e9\u05d5\u05e8\u05d4, \u05dc\u05dc\u05d0 \u05de\u05ea\u05d2\u05d9\u05dd, \u05e1\u05d9\u05db\u05d5\u05dd \u05dc\u05de\u05f4\u05e8
   if(plan){
     let pb='';
@@ -12301,7 +12400,7 @@ const App={
           '</div></div>';
       });
     });
-    const totAll = (+d.psqm||0)*(+d.tsqm||0);
+    const totAll = T.sub;
     return '<div class="lv-wrap">'+
      '<div class="lv-head"><img src="'+LOGO_APP+'" class="lv-logo"/>'+
        '<div class="lv-co">\u05d9\u05d4\u05d5\u05d3\u05d4 \u05e9\u05d9\u05e4\u05d5\u05e6\u05d9\u05dd</div>'+
@@ -12313,10 +12412,10 @@ const App={
        ((+d.tsqm)?'<div class="r"><span>\u05e9\u05d8\u05d7 \u05db\u05d5\u05dc\u05dc</span><b>'+(+d.tsqm).toLocaleString('he-IL')+' \u05de"\u05e8</b></div>':'')+
        ((+d.psqm>0)?'<div class="r"><span>\u05de\u05d7\u05d9\u05e8 \u05dc\u05de"\u05e8</span><b>'+nf(d.psqm)+'</b></div>':'')+   // v27.5: בלי "0 ₪" ללקוח
        ((+d.tsqm&&+d.psqm)?'<div class="r tot"><span>\u05e1\u05d4"\u05db '+(vat?'\u05dc\u05e4\u05e0\u05d9 \u05de\u05e2"\u05de':'')+'</span><b>'+nf(totAll)+'</b></div>'+
-         (vat?'<div class="r"><span>\u05de\u05e2"\u05de '+vat+'%</span><b>'+nf(totAll*vat/100)+'</b></div>'+
-              '<div class="r tot"><span>\u05e1\u05d4"\u05db \u05db\u05d5\u05dc\u05dc \u05de\u05e2"\u05de</span><b>'+nf(totAll*(1+vat/100))+'</b></div>':'')
+         (vat?'<div class="r"><span>\u05de\u05e2"\u05de '+vat+'%</span><b>'+nf(T.vat)+'</b></div>'+
+              '<div class="r tot"><span>\u05e1\u05d4"\u05db \u05db\u05d5\u05dc\u05dc \u05de\u05e2"\u05de</span><b>'+nf(T.grand)+'</b></div>':'')
         :'')+
-       (adv?'<div class="r adv"><span>\u05de\u05e7\u05d3\u05de\u05d4 '+adv+'%</span><b>'+nf(totAll*(1+vat/100)*adv/100)+'</b></div>':'')+
+       (adv?'<div class="r adv"><span>\u05de\u05e7\u05d3\u05de\u05d4 '+adv+'%</span><b>'+nf(QM.advance(T.grand,adv))+'</b></div>':'')+
      '</div>'+
      '<button class="lv-ok" id="lv-approve">\u2705 \u05d0\u05e0\u05d9 \u05de\u05d0\u05e9\u05e8 \u05d0\u05ea \u05d4\u05d4\u05e6\u05e2\u05d4</button>'+
      '<a class="lv-call" href="tel:0545718316">\ud83d\udcde \u05d9\u05e9 \u05dc\u05d9 \u05e9\u05d0\u05dc\u05d4 \u2014 054-571-8316</a>'+
@@ -12332,11 +12431,11 @@ const App={
    '<div class="lv-tip">\u2728 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d1\u05d8\u05dc \u05e1\u05e2\u05d9\u05e4\u05d9\u05dd \u05d0\u05d5 \u05dc\u05e9\u05e0\u05d5\u05ea \u05db\u05de\u05d5\u05d9\u05d5\u05ea \u2014 \u05d4\u05de\u05d7\u05d9\u05e8 \u05de\u05ea\u05e2\u05d3\u05db\u05df \u05de\u05d9\u05d3</div>'+
    '<div class="lv-items">'+body+'</div>'+
    '<div class="lv-sum" id="lv-sum">'+
-     '<div class="r"><span>\u05e1\u05db\u05d5\u05dd \u05d1\u05d9\u05e0\u05d9\u05d9\u05dd</span><b id="lv-sub">'+nf(d.sub)+'</b></div>'+
-     (dis?'<div class="r disc"><span>\u05d4\u05e0\u05d7\u05d4 '+dis+'%</span><b id="lv-dis">-\u00a0'+nf(d.sub*dis/100)+'</b></div>':'')+
-     (vat?'<div class="r"><span>\u05de\u05e2"\u05de '+vat+'%</span><b id="lv-vat">'+nf((d.sub-(d.sub*dis/100))*vat/100)+'</b></div>':'')+
-     '<div class="r tot"><span>\u05e1\u05d4"\u05db</span><b id="lv-tot">'+nf(d.tot)+'</b></div>'+
-     (adv?'<div class="r adv"><span>\u05de\u05e7\u05d3\u05de\u05d4 '+adv+'% \u05e2\u05dd \u05ea\u05d7\u05d9\u05dc\u05ea \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4</span><b id="lv-adv">'+nf(d.tot*adv/100)+'</b></div>':'')+
+     '<div class="r"><span>\u05e1\u05db\u05d5\u05dd \u05d1\u05d9\u05e0\u05d9\u05d9\u05dd</span><b id="lv-sub">'+nf(T.sub)+'</b></div>'+
+     (dis?'<div class="r disc"><span>\u05d4\u05e0\u05d7\u05d4 '+dis+'%</span><b id="lv-dis">-\u00a0'+nf(T.disc)+'</b></div>':'')+
+     (vat?'<div class="r"><span>\u05de\u05e2"\u05de '+vat+'%</span><b id="lv-vat">'+nf(T.vat)+'</b></div>':'')+
+     '<div class="r tot"><span>\u05e1\u05d4"\u05db</span><b id="lv-tot">'+nf(T.grand)+'</b></div>'+
+     (adv?'<div class="r adv"><span>\u05de\u05e7\u05d3\u05de\u05d4 '+adv+'% \u05e2\u05dd \u05ea\u05d7\u05d9\u05dc\u05ea \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4</span><b id="lv-adv">'+nf(QM.advance(T.grand,adv))+'</b></div>':'')+
      '<div class="lv-note" id="lv-note"></div></div>'+
    '<button class="lv-ok" id="lv-approve">\u2705 \u05d0\u05e0\u05d9 \u05de\u05d0\u05e9\u05e8 \u05d0\u05ea \u05d4\u05d4\u05e6\u05e2\u05d4</button>'+
    '<a class="lv-call" href="tel:0545718316">\ud83d\udcde \u05d9\u05e9 \u05dc\u05d9 \u05e9\u05d0\u05dc\u05d4 \u2014 054-571-8316</a>'+
@@ -12397,13 +12496,13 @@ const App={
   // \u05d7\u05d5\u05de\u05e8\u05d9\u05dd \u05db\u05e9\u05d5\u05e8\u05d5\u05ea \u05d0\u05de\u05d9\u05ea\u05d9\u05d5\u05ea \u2014 \u05db\u05de\u05d5 \u05d1\u05d4\u05e6\u05e2\u05d4 \u05d4\u05e8\u05d2\u05d9\u05dc\u05d4
   const matRow=(on,inc,price,mi,label)=>{if(!on)return null;
     const names=(mi&&mi.length)?mi.join(', '):'\u05db\u05dc\u05d5\u05dc';
-    return {n:label+': '+names,q:1,p:(inc?0:(+price||0)),u:'\u05d2\u05dc\u05d5\u05d1\u05dc\u05d9',c:'\u05d7\u05d5\u05de\u05e8\u05d9\u05dd'};};
+    return {n:label+': '+names,q:1,p:(inc?0:QM.matPrice(price)),u:'\u05d2\u05dc\u05d5\u05d1\u05dc\u05d9',c:'\u05d7\u05d5\u05de\u05e8\u05d9\u05dd'};};   // אותו סכום כמו matExtra() וה-PDF
   const mw=matRow(s.whiteOn,s.whiteInc!==false,s.whitePrice,s.whiteItems,'\u05d7\u05d5\u05de\u05e8 \u05dc\u05d1\u05df');
   const mb=matRow(s.blackOn,s.blackInc!==false,s.blackPrice,s.blackItems,'\u05d7\u05d5\u05de\u05e8 \u05e9\u05d7\u05d5\u05e8');
   if(mw)items.push(mw); if(mb)items.push(mb);
   const data={ao:s.addonOf||'',cn:cl.name||'',pr:cl.project||'',ph:cl.phone||'',ad:cl.address||'',no:s.quoteNo,
     dt:new Date().toLocaleDateString('he-IL'),vd:s.valid,it:items,
-    sub:this.subtotal(),dis:+s.discount||0,adv:+s.advance||0,vat:s.vatOn?s.vatPct:0,
+    sub:this.subtotal(),dis:QM.pct(s.discount),adv:QM.pct(s.advance),vat:s.vatOn?QM.vatPct(s.vatPct):0,
     tot:this.grand(),terms:(s.showTerms?this.termsText():'')||'',
     plan:s.planMode?1:0,psqm:+s.planPerSqm||0,tsqm:+s.planTotalSqm||0};
   try{
@@ -12434,11 +12533,11 @@ const App={
   // materials as real rows inside the items table
   const matRow=(on,inc,price,items,label)=>{if(!on)return null;
     const names=(items&&items.length)?items.join(', '):'כלול';
-    return {n:label+': '+names,q:1,p:(inc?0:(+price||0)),u:'גלובלי',c:'חומרים'};};
+    return {n:label+': '+names,q:1,p:(inc?0:QM.matPrice(price)),u:'גלובלי',c:'חומרים'};};   // אותו סכום כמו matExtra() וה-PDF
   const mw=matRow(s.whiteOn,s.whiteInc!==false,s.whitePrice,s.whiteItems,'חומר לבן');
   const mb=matRow(s.blackOn,s.blackInc!==false,s.blackPrice,s.blackItems,'חומר שחור');
   if(mw)items.push(mw); if(mb)items.push(mb);
-  const data={ao:s.addonOf||'',cn:c.name||'',pr:c.project||'',ph:c.phone||'',ad:c.address||'',no:s.quoteNo,dt:new Date().toLocaleDateString('he-IL'),vd:s.valid,it:items,sub:this.subtotal(),dis:+s.discount||0,adv:+s.advance||0,vat:s.vatOn?s.vatPct:0,tot:this.grand(),terms:(s.showTerms?this.termsText():'')||'',plan:s.planMode?1:0,psqm:+s.planPerSqm||0,tsqm:+s.planTotalSqm||0};
+  const data={ao:s.addonOf||'',cn:c.name||'',pr:c.project||'',ph:c.phone||'',ad:c.address||'',no:s.quoteNo,dt:new Date().toLocaleDateString('he-IL'),vd:s.valid,it:items,sub:this.subtotal(),dis:QM.pct(s.discount),adv:QM.pct(s.advance),vat:s.vatOn?QM.vatPct(s.vatPct):0,tot:this.grand(),terms:(s.showTerms?this.termsText():'')||'',plan:s.planMode?1:0,psqm:+s.planPerSqm||0,tsqm:+s.planTotalSqm||0};
   const base=ysPubBase();
   this.toast('יוצר לינק…');
   let link,short=false;
@@ -12510,18 +12609,18 @@ const App={
     <div class="rv-foot">המשוב שלך עוזר לנו להשתפר · יהודה שיפוצים · 054-571-8316</div>
   </div></div>`;
  },
-proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL')+'\u00a0\u20aa';const owner=WA;
-  const msg='שלום, אני מאשר את הצעת המחיר מס\' '+(data.no||'')+(data.cn?' עבור '+data.cn:'')+' בסך '+nf(data.tot)+'. אפשר להתקדם 🙂';
+proposalView(data){data=data||{};const nf=QM.fmt;const owner=WA;
+  const T=QM.ofLink(data);   // לינק ההצעה — אותו חישוב כמו הלינק החי וה-PDF (קודם: עיגול לשקל לכל מספר, מע"מ מחושב שוב מ-data.sub)
+  const msg='שלום, אני מאשר את הצעת המחיר מס\' '+(data.no||'')+(data.cn?' עבור '+data.cn:'')+' בסך '+nf(T.grand)+'. אפשר להתקדם 🙂';
   // group items by category (backward compatible: items without c go to one group)
   const groups=[];const gmap={};(data.it||[]).forEach(i=>{const key=i.c||'';if(!gmap[key]){gmap[key]={title:key,lines:[]};groups.push(gmap[key]);}gmap[key].lines.push(i);});
   let rowNo=0;
   const plan=data.plan==1;
   const tbody=groups.map(g=>{
-    const gsum=g.lines.reduce((s,l)=>s+(+l.q||0)*(+l.p||0),0);
+    const gsum=QM.round(g.lines.reduce((s,l)=>s+QM.line(QM.linkQty(l),l.p),0));   // סכום השורות המעוגלות — הפס מסתכם לסה"כ
     return (g.title?`<tr class="pv2-band"><td colspan="${plan?4:5}">${esc(g.title)}</td>${plan?'':`<td class="bs">${nf(gsum)}</td>`}</tr>`:'')+
-      g.lines.map(l=>{rowNo++;const isMat=(g.title==='חומרים');return plan?`<tr class="${rowNo%2?'odd':'even'}${isMat?' matline':''}"><td class="num">${rowNo}</td><td class="desc">${esc(l.n)}</td><td>${esc(l.q)}</td><td>${esc(l.u)||''}</td></tr>`:`<tr class="${rowNo%2?'odd':'even'}${isMat?' matline':''}"><td class="num">${rowNo}</td><td class="desc">${esc(l.n)}</td><td>${esc(l.q)}</td><td>${esc(l.u)||''}</td><td>${nf(l.p)}</td><td class="ltot">${nf((+l.q||0)*(+l.p||0))}</td></tr>`;}).join('');
+      g.lines.map(l=>{rowNo++;const isMat=(g.title==='חומרים');return plan?`<tr class="${rowNo%2?'odd':'even'}${isMat?' matline':''}"><td class="num">${rowNo}</td><td class="desc">${esc(l.n)}</td><td>${esc(l.q)}</td><td>${esc(l.u)||''}</td></tr>`:`<tr class="${rowNo%2?'odd':'even'}${isMat?' matline':''}"><td class="num">${rowNo}</td><td class="desc">${esc(l.n)}</td><td>${esc(l.q)}</td><td>${esc(l.u)||''}</td><td>${nf(l.p)}</td><td class="ltot">${nf(QM.line(QM.linkQty(l),l.p))}</td></tr>`;}).join('');
   }).join('');
-  const vatAmt=data.vat>0?(data.sub-(data.sub*(data.dis||0)/100))*data.vat/100:0;
   return `<div class="pv2-wrap"><div class="pv2-page">
     <div class="pv2-top">
       <div class="pv2-logo"><img src="${LOGO_PDF}" alt="יהודה שיפוצים"/></div>
@@ -12536,13 +12635,13 @@ proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL
     ${plan?`<div class="pv2-sumwrap"><div class="pv2-sumbox" style="width:100%">
       ${data.tsqm>0?`<div class="r"><span>\u05e9\u05d8\u05d7 \u05db\u05d5\u05dc\u05dc</span><b>${(+data.tsqm).toLocaleString('he-IL')} \u05de"\u05e8</b></div>`:''}
       <div class="r"><span>\u05de\u05d7\u05d9\u05e8 \u05dc\u05de"\u05e8</span><b>${(+data.psqm||0).toLocaleString('he-IL')} \u20aa</b></div>
-      ${(data.tsqm>0&&data.psqm>0)?`<div class="r total"><span>\u05e1\u05d4"\u05db ${data.vat>0?'\u05dc\u05e4\u05e0\u05d9 \u05de\u05e2"\u05de':''}</span><b>${((+data.psqm)*(+data.tsqm)).toLocaleString('he-IL')} \u20aa</b></div>${data.vat>0?`<div class="r"><span>\u05de\u05e2"\u05de (${data.vat}%)</span><b>${Math.round((+data.psqm)*(+data.tsqm)*data.vat/100).toLocaleString('he-IL')} \u20aa</b></div><div class="r total"><span>\u05e1\u05d4"\u05db \u05db\u05d5\u05dc\u05dc \u05de\u05e2"\u05de</span><b>${Math.round((+data.psqm)*(+data.tsqm)*(1+data.vat/100)).toLocaleString('he-IL')} \u20aa</b></div>`:''}`:`<div class="r total"><span>\u05dc\u05e4\u05d9 \u05db\u05ea\u05d1 \u05db\u05de\u05d5\u05d9\u05d5\u05ea \u05d5\u05ea\u05d5\u05db\u05e0\u05d9\u05d5\u05ea</span><b>${(+data.psqm||0).toLocaleString('he-IL')} \u20aa ${data.vat>0?'+ \u05de\u05e2"\u05de ':''}\u05dc\u05de"\u05e8</b></div>`}
+      ${(data.tsqm>0&&data.psqm>0)?`<div class="r total"><span>\u05e1\u05d4"\u05db ${data.vat>0?'\u05dc\u05e4\u05e0\u05d9 \u05de\u05e2"\u05de':''}</span><b>${nf(T.sub)}</b></div>${data.vat>0?`<div class="r"><span>\u05de\u05e2"\u05de (${data.vat}%)</span><b>${nf(T.vat)}</b></div><div class="r total"><span>\u05e1\u05d4"\u05db \u05db\u05d5\u05dc\u05dc \u05de\u05e2"\u05de</span><b>${nf(T.grand)}</b></div>`:''}`:`<div class="r total"><span>\u05dc\u05e4\u05d9 \u05db\u05ea\u05d1 \u05db\u05de\u05d5\u05d9\u05d5\u05ea \u05d5\u05ea\u05d5\u05db\u05e0\u05d9\u05d5\u05ea</span><b>${(+data.psqm||0).toLocaleString('he-IL')} \u20aa ${data.vat>0?'+ \u05de\u05e2"\u05de ':''}\u05dc\u05de"\u05e8</b></div>`}
     </div></div>`:`<div class="pv2-sumwrap"><div class="pv2-sumbox">
-      <div class="r"><span>סכום ביניים</span><b>${nf(data.sub)}</b></div>
-      ${data.dis>0?`<div class="r red"><span>הנחה (${data.dis}%)</span><b>- ${nf(data.sub*data.dis/100)}</b></div>`:''}
-      ${data.vat>0?`<div class="r"><span>מע"מ (${data.vat}%)</span><b>${nf(vatAmt)}</b></div>`:''}
-      <div class="r total"><span>סה"כ לתשלום</span><b>${nf(data.tot)}</b></div>
-      ${data.adv>0?`<div class="r adv"><span>מקדמה (${data.adv}%)</span><b>${nf(data.tot*data.adv/100)}</b></div>`:''}
+      <div class="r"><span>סכום ביניים</span><b>${nf(T.sub)}</b></div>
+      ${T.discPct>0?`<div class="r red"><span>הנחה (${T.discPct}%)</span><b>- ${nf(T.disc)}</b></div>`:''}
+      ${T.vatPct>0?`<div class="r"><span>מע"מ (${T.vatPct}%)</span><b>${nf(T.vat)}</b></div>`:''}
+      <div class="r total"><span>סה"כ לתשלום</span><b>${nf(T.grand)}</b></div>
+      ${QM.pct(data.adv)>0?`<div class="r adv"><span>מקדמה (${QM.pct(data.adv)}%)</span><b>${nf(QM.advance(T.grand,data.adv))}</b></div>`:''}
     </div></div>`}
     ${data.terms?`<div class="pv2-terms"><b>תנאי תשלום:</b> ${esc(data.terms)}</div>`:''}
     <div class="pv2-sign" id="pv2-sign-box">
@@ -12795,6 +12894,9 @@ proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL
         }
         it.selected=true;it.qty=L.qty;
         this.aiPriceForQuote(it,L.price,L.unit);   // v26.0 — מחיר ההצעה הישנה חל עליה בלבד; המחיר במחשבון חוזר באיפוס
+        // aiPriceForQuote מתעלם ממחיר 0 (מ-AI זה "לא ידוע"). בהצעה שמורה 0 הוא מחיר אמיתי ("כלול") — מחזירים אותו
+        if(!(+L.price>0)&&QM.num(it.price)!==QM.num(L.price)){if(!it.aiBase)it.aiBase={price:+it.price||0,unit:it.unit||'גלובלי'};
+          it.price=QM.num(L.price);it.aiBase.aiPrice=it.price;it.aiBase.aiUnit=it.unit||'';}
         it.laborMode=!!L.laborMode;
         if(L.laborPct)it.laborPct=L.laborPct; else delete it.laborPct;
         if(L.fullPrice)it.fullPrice=L.fullPrice; else delete it.fullPrice;
@@ -12802,14 +12904,16 @@ proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL
       });
     }catch(e){try{Store.logErr('loadQuote',e);}catch(x){}}
     Object.assign(this.state,{clientSig:d.clientSig||null,client:{...d.client},quoteNo:q.no,
-      valid:d.valid,discount:d.discount||0,advance:d.advance||0,vatOn:d.vatOn,vatPct:d.vatPct,
+      valid:d.valid,discount:QM.pct(d.discount),advance:QM.pct(d.advance),
+      vatOn:d.vatOn===undefined?this.vatDefaults().vatOn:!!d.vatOn,vatPct:QM.vatPct(d.vatPct,this.vatDefaults().vatPct),
       showTerms:d.showTerms!==false,terms:d.terms||this.state.terms,
-      whiteOn:!!d.whiteOn,whiteItems:d.whiteItems||[],blackOn:!!d.blackOn,blackItems:d.blackItems||[]});
+      whiteOn:!!d.whiteOn,whiteItems:d.whiteItems||[],blackOn:!!d.blackOn,blackItems:d.blackItems||[],
+      whiteInc:d.whiteInc!==false,whitePrice:QM.num(d.whitePrice),blackInc:d.blackInc!==false,blackPrice:QM.num(d.blackPrice)});   // החומרים בתשלום נשמרו ב-snap ולא שוחזרו — הסה"כ השתנה בטעינה
     const _pm=this.restorePlan(d,q);
     this.save();Store.set('subItems',this.state.subItems);Store.set('customItems',this.state.custom);
     this.state.modal=null;this.toast(_pm||'ההצעה נטענה לעריכה ✓');this.render();return;
   }
-  Object.assign(this.state,{clientSig:d.clientSig||null,catalog:JSON.parse(JSON.stringify(d.catalog)),subItems:JSON.parse(JSON.stringify(d.subItems||{})),custom:JSON.parse(JSON.stringify(d.custom||[])),client:{...d.client},quoteNo:q.no,valid:d.valid,discount:d.discount||0,advance:d.advance||0,vatOn:d.vatOn,vatPct:d.vatPct,showTerms:d.showTerms!==false,terms:d.terms||this.state.terms,whiteOn:!!d.whiteOn,whiteItems:d.whiteItems||[],blackOn:!!d.blackOn,blackItems:d.blackItems||[]});
+  Object.assign(this.state,{clientSig:d.clientSig||null,catalog:JSON.parse(JSON.stringify(d.catalog)),subItems:JSON.parse(JSON.stringify(d.subItems||{})),custom:JSON.parse(JSON.stringify(d.custom||[])),client:{...d.client},quoteNo:q.no,valid:d.valid,discount:QM.pct(d.discount),advance:QM.pct(d.advance),vatOn:d.vatOn===undefined?this.vatDefaults().vatOn:!!d.vatOn,vatPct:QM.vatPct(d.vatPct,this.vatDefaults().vatPct),showTerms:d.showTerms!==false,terms:d.terms||this.state.terms,whiteOn:!!d.whiteOn,whiteItems:d.whiteItems||[],blackOn:!!d.blackOn,blackItems:d.blackItems||[],whiteInc:d.whiteInc!==false,whitePrice:QM.num(d.whitePrice),blackInc:d.blackInc!==false,blackPrice:QM.num(d.blackPrice)});
   const _pm=this.restorePlan(d,q);
   this.save();Store.set('subItems',this.state.subItems);Store.set('customItems',this.state.custom);
   this.state.modal=null;this.toast(_pm||'ההצעה נטענה לעריכה ✓');this.render();},
@@ -12853,7 +12957,7 @@ proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL
   const ps=parent.snap||{};
   Object.assign(this.state,{client:Object.assign({name:'',project:'',phone:'',address:'',source:'',notes:'',dueDate:''},pc),
     addonOf:root,quoteNo:root+'-T'+n,planMode:false,
-    vatOn:ps.vatOn!==undefined?ps.vatOn:this.state.vatOn,vatPct:ps.vatPct||this.state.vatPct,
+    vatOn:ps.vatOn!==undefined?!!ps.vatOn:this.vatDefaults().vatOn,vatPct:QM.vatPct(ps.vatPct,this.vatDefaults().vatPct),   // מע"מ של הצעת האב (גם 0 מכוון); בלי ערך שמור — מההגדרות, לא מההצעה האחרונה שנפתחה
     discount:0,advance:0,modal:null});
   Store.set('addonOf',root);Store.set('planMode',false);
   // מעבר ללשונית הצעה — כמו goTab; כשחלון היה פתוח, הסגירה שלו כבר מחזירה את רשומת ההיסטוריה
@@ -12872,7 +12976,9 @@ proposalView(data){data=data||{};const nf=n=>Math.round(n).toLocaleString('he-IL
     (inf.parent?' · הצעה מקורית '+nisR(inf.parent.grand):'')+'<br><small>מספר התוספת: '+esc(this.state.quoteNo)+'</small></span>'+
     '<button type="button" class="tk-btn sm" data-addonexit="1">לא תוספת</button></div>';
  },
- duplicateQuoteAsNew(id){this.loadQuote(id);this.state.addonOf='';Store.set('addonOf','');this.state.quoteNo=nextQuoteNo();this.toast(this.state.planMode&&!(+this.state.planPerSqm>0)?'עותק חדש — מלא מחיר למ"ר ושטח בפרטי ההצעה':'נוצר עותק חדש לעריכה ✓');this.render();},
+ duplicateQuoteAsNew(id){this.loadQuote(id);this.state.addonOf='';Store.set('addonOf','');this.state.quoteNo=nextQuoteNo();
+  // עותק = הצעה חדשה: שיעור המע"מ הנוכחי מההגדרות (הצעה מ-2024 ב-17% לא מעתיקה 17%). פטור (vatOn כבוי) ושיעור 0 מכוון של המקור נשמרים — הם של הלקוח/האתר
+  if(this.state.vatOn&&QM.num(this.state.vatPct)>0)this.state.vatPct=this.vatDefaults().vatPct;this.toast(this.state.planMode&&!(+this.state.planPerSqm>0)?'עותק חדש — מלא מחיר למ"ר ושטח בפרטי ההצעה':'נוצר עותק חדש לעריכה ✓');this.render();},
 };
 
 /* ===== התקנת אפליקציה (Install) ===== */
@@ -13103,13 +13209,13 @@ function initProposalUI(pid,data){
     pad.addEventListener('touchstart',st,{passive:false});pad.addEventListener('touchmove',mv,{passive:false});pad.addEventListener('touchend',en);
     const cl=document.getElementById('pv2-clear');if(cl)cl.onclick=()=>{ctx.clearRect(0,0,pad.width,pad.height);has=false;sigData=null;};
   }
-  const nf=n=>Math.round(n||0).toLocaleString('he-IL')+'\u00a0\u20aa';
+  const nf=QM.fmt;
   const ap=document.getElementById('pv2-approve');
   if(ap)ap.onclick=async()=>{
     ap.disabled=true;ap.textContent='שולח אישור…';
     try{if(window._db&&pid){const up={approvedAt:Date.now()};if(sigData)up.signature=sigData;await window._db.collection('proposals').doc(pid).update(up);}}catch(e){}
     ysNotify('approve');
-    const msg='שלום, אני מאשר את הצעת המחיר מס\' '+(data.no||'')+(data.cn?' עבור '+data.cn:'')+' בסך '+nf(data.tot)+'.'+(sigData?' (חתמתי דיגיטלית בדף)':'')+' אפשר להתקדם 🙂';
+    const msg='שלום, אני מאשר את הצעת המחיר מס\' '+(data.no||'')+(data.cn?' עבור '+data.cn:'')+' בסך '+nf(QM.ofLink(data).grand)+'.'+(sigData?' (חתמתי דיגיטלית בדף)':'')+' אפשר להתקדם 🙂';
     ap.textContent='✅ ההצעה אושרה — תודה!';ap.style.background='#1e9e55';
     window.open('https://wa.me/'+WA+'?text='+encodeURIComponent(msg),'_blank');
   };
